@@ -1,0 +1,76 @@
+pipeline {
+    agent any
+
+    environment {
+        AWS_ACCOUNT_ID = '084828598848'
+        AWS_REGION = 'us-west-1'                 
+        ECR_REPO_NAME = 'first-ecr'          
+        IMAGE_NAME = 'jenkinspipline'
+        EC2_USER = 'ubuntu'                      
+        EC2_HOST = 'ec2-13-56-13-213.us-west-1.compute.amazonaws.com' 
+        SSH_KEY_PATH = '/var/lib/jenkins/.ssh/eshal-keyy.pem'
+    }
+
+    stages {
+        stage('Checkout Code') {
+            steps {
+                git branch: 'main', 
+                    url: 'https://github.com/eshal383/django-todo-cicd.git', 
+                    credentialsId: 'jenkins-token'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    sh "docker build -t ${IMAGE_NAME}:latest ."
+                }
+            }
+        }
+
+        stage('Login to ECR') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'jenkins-token', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    sh """
+                    aws configure set aws_access_key_id \$AWS_ACCESS_KEY_ID
+                    aws configure set aws_secret_access_key \$AWS_SECRET_ACCESS_KEY
+                    aws configure set default.region ${AWS_REGION}
+                    aws ecr get-login-password | docker login --username AWS --password-stdin ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com
+                    """
+                }
+            }
+        }
+
+        stage('Push to ECR') {
+            steps {
+                script {
+                    def dockerTag = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO_NAME}:latest"
+                    sh "docker tag ${IMAGE_NAME}:latest ${dockerTag}"
+                    sh "docker push ${dockerTag}"
+                }
+            }
+        }
+
+        stage('Deploy on EC2') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'jenkins-token', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    script {
+                        def dockerTag = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO_NAME}:latest"
+                        sh """
+                        ssh -o StrictHostKeyChecking=no -i ${SSH_KEY_PATH} ${EC2_USER}@${EC2_HOST} '
+                            aws configure set aws_access_key_id \$AWS_ACCESS_KEY_ID &&
+                            aws configure set aws_secret_access_key \$AWS_SECRET_ACCESS_KEY &&
+                            aws configure set default.region ${AWS_REGION} &&
+                            aws ecr get-login-password | docker login --username AWS --password-stdin ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com &&
+                            docker pull ${dockerTag} &&
+                            docker stop ${IMAGE_NAME} || true &&
+                            docker rm ${IMAGE_NAME} || true &&
+                            docker run -d --name ${IMAGE_NAME} -p 8000:8000 ${dockerTag}
+                        '
+                        """
+                    }
+                }
+            }
+        }
+    }
+}

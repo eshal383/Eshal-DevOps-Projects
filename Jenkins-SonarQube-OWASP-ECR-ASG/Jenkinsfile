@@ -1,0 +1,88 @@
+pipeline {
+    agent any
+
+    environment {
+        IMAGE_NAME = "flask-asg-app"
+        AWS_REGION = "us-west-1"
+        ECR_REPO = "084828598848.dkr.ecr.us-west-1.amazonaws.com/flask-asg-app"
+        IMAGE_TAG = "latest"
+        SONAR_TOKEN = credentials('sonarqubetoken')
+    }
+
+    stages {
+
+        stage('Checkout Code') {
+            steps {
+                checkout([
+                    $class: 'GitSCM',
+                    branches: [[name: '*/main']],
+                    userRemoteConfigs: [[
+                        url: 'https://github.com/eshal383/flask-asg-app.git',
+                        credentialsId: 'githubpat-project'
+                    ]]
+                ])
+            }
+        }
+
+        stage('SonarQube Code Scan') {
+            environment {
+                SCANNER_HOME = tool 'SonarScanner'
+            }
+            steps {
+                sh '''
+                npm install
+                $SCANNER_HOME/bin/sonar-scanner \
+                -Dsonar.projectKey=eshal383_flask-asg-app \
+                -Dsonar.organization=eshal383 \
+                -Dsonar.sources=. \
+                -Dsonar.host.url=https://sonarcloud.io \
+                -Dsonar.token=$SONAR_TOKEN \
+                -Dsonar.c.file.suffixes=- \
+                -Dsonar.cpp.file.suffixes=- \
+                -Dsonar.objc.file.suffixes=- \
+                -Dsonar.javascript.enabled=false \
+                -Dsonar.typescript.enabled=false \
+                -Dsonar.exclusions=venv/**,node_modules/**,*.min.js
+                '''
+            }
+        }
+
+        stage('OWASP Dependency Check') {
+            steps {
+                dependencyCheck odcInstallation: 'dependency-check',
+                                additionalArguments: '--scan . --format XML --out dependency-check-report'
+
+                dependencyCheckPublisher pattern: 'dependency-check-report/dependency-check-report.xml'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                docker build -t $IMAGE_NAME .
+                docker tag $IMAGE_NAME:latest $ECR_REPO:$IMAGE_TAG
+                '''
+            }
+        }
+
+        stage('Push Image to ECR') {
+            steps {
+                sh '''
+                aws ecr get-login-password --region $AWS_REGION | \
+                docker login --username AWS --password-stdin $ECR_REPO
+
+                docker push $ECR_REPO:$IMAGE_TAG
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Pipeline completed successfully!"
+        }
+        failure {
+            echo "Pipeline failed. Check logs."
+        }
+    }
+}
